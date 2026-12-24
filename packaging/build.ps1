@@ -115,7 +115,7 @@ $bom = [Text.UTF8Encoding]::new($true)
 
 $dist = Join-Path $root 'dist'
 New-Item -ItemType Directory -Path $dist -Force | Out-Null
-$output = Join-Path $dist "AI扩图工作台-空白版-v$version-x64.exe"
+$output = Join-Path $dist "AI-Outpaint-Blank-v$version-x64.exe"
 & $compiler /V2 /INPUTCHARSET UTF8 "/DVERSION=$version" "/DSTAGE=$stage" "/DSIZE_KB=$([Math]::Ceiling($size / 1KB))" "/DICON=$app\desktop\icon.ico" "/DOUTPUT=$stage\workbench-x64.exe" "$PSScriptRoot\installer.nsi"
 if ($LASTEXITCODE -ne 0) { throw "NSIS exited with $LASTEXITCODE" }
 [IO.File]::Move("$stage\workbench-x64.exe", $output, $true)

@@ -36,9 +36,10 @@ if (!$UseExistingBuild) {
   & "$root\packaging\build.ps1" -RuntimeDir $RuntimeDir -RuntimeExe $RuntimeExe
   if ($LASTEXITCODE -ne 0) { throw "构建失败：$LASTEXITCODE" }
 }
-$assetPath = Join-Path $root "dist\AI扩图工作台-空白版-v$version-x64.exe"
+$assetPath = Join-Path $root "dist\AI-Outpaint-Blank-v$version-x64.exe"
 if (!(Test-Path -LiteralPath $assetPath)) { throw "未找到安装包：$assetPath" }
 $asset = Get-Item -LiteralPath $assetPath
+$assetName = "AI-Outpaint-Blank-v$version-x64.exe"
 $hash = (Get-FileHash -LiteralPath $asset.FullName -Algorithm SHA256).Hash
 
 & git -C $root add --all
@@ -155,12 +156,12 @@ if (!$release) {
 }
 
 foreach ($old in @($release.assets)) {
-  if ($old.name -eq $asset.Name) {
+  if ($old.name -eq $assetName -or $old.name -eq $asset.Name) {
     Invoke-RestMethod -Uri "$api/releases/assets/$($old.id)" -Method Delete -Headers $headers -TimeoutSec 30 | Out-Null
   }
 }
-$uploadUrl = $release.upload_url -replace '\{\?name,label\}', ''
-$encodedName = [uri]::EscapeDataString($asset.Name)
+$uploadUrl = "https://uploads.github.com/repos/$Repo/releases/$($release.id)/assets"
+$encodedName = [uri]::EscapeDataString($assetName)
 $uploaded = Invoke-RestMethod -Uri "$uploadUrl?name=$encodedName" -Method Post -Headers $headers -ContentType 'application/octet-stream' -InFile $asset.FullName -TimeoutSec 900
 "Release: $($release.html_url)"
 "Asset: $($uploaded.name) ($([Math]::Round($uploaded.size / 1MB, 2)) MiB)"

@@ -48,7 +48,7 @@ npm run desktop
 .\packaging\build.ps1 -RuntimeDir "C:\path\to\electron\dist"
 ```
 
-输出文件：`dist\AI扩图工作台-空白版-v<版本>-x64.exe`。
+输出文件：`dist\AI-Outpaint-Blank-v<版本>-x64.exe`。
 
 ## 发布新版本
 
