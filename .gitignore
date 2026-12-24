@@ -1,0 +1,12 @@
+dist/
+build/
+.build-tools/
+node_modules/
+*.exe
+*.log
+*.tmp
+.env
+providers.json
+data/
+*.lkcf
+*.bak

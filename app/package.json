@@ -1,0 +1,16 @@
+{
+  "name": "ai-outpaint-console-clean",
+  "version": "1.0.0",
+  "private": true,
+  "description": "AI 扩图工作台（空白版）— 文生图 / 图生图桌面客户端，接入用户自己的 OpenAI 兼容网关",
+  "author": "PURE TEA",
+  "main": "desktop/main.cjs",
+  "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "start": "node server/index.js",
+    "desktop": "electron ."
+  }
+}
