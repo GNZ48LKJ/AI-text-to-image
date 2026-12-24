@@ -59,13 +59,75 @@ if ($NoPush) {
   return
 }
 if (!$Token) { throw '缺少 GitHub 令牌：请设置 GITHUB_TOKEN 环境变量或传入 -Token（不要写入仓库）' }
+
+function Sync-GitHubViaApi {
+  param([string]$Root, [string]$RepoName, [string]$GithubToken, [string]$Tag)
+  $apiBase = "https://api.github.com/repos/$RepoName"
+  $gh = @{
+    Authorization = "Bearer $GithubToken"
+    Accept = 'application/vnd.github+json'
+    'User-Agent' = 'AI-Outpaint-Release'
+    'X-GitHub-Api-Version' = '2022-11-28'
+  }
+  $paths = @(& git -C $Root -c core.quotepath=false ls-tree -r --name-only HEAD)
+  if (!$paths.Count) { throw '没有可同步的文件' }
+  $entries = @()
+  foreach ($path in $paths) {
+    $local = Join-Path $Root ($path -replace '/', '\')
+    if (!(Test-Path -LiteralPath $local -PathType Leaf)) { throw "缺少文件：$path" }
+    $content = [Convert]::ToBase64String([IO.File]::ReadAllBytes($local))
+    $blobBody = @{ content = $content; encoding = 'base64' } | ConvertTo-Json -Compress
+    $blob = Invoke-RestMethod -Uri "$apiBase/git/blobs" -Method Post -Headers $gh -ContentType 'application/json; charset=utf-8' -Body $blobBody -TimeoutSec 60
+    $entries += [ordered]@{ path = $path; mode = '100644'; type = 'blob'; sha = $blob.sha }
+  }
+  $treeJson = @{ tree = $entries } | ConvertTo-Json -Depth 6 -Compress
+  $tree = Invoke-RestMethod -Uri "$apiBase/git/trees" -Method Post -Headers $gh -ContentType 'application/json; charset=utf-8' -Body $treeJson -TimeoutSec 60
+
+  $refResp = Invoke-WebRequest -Uri "$apiBase/git/ref/heads/main" -Headers $gh -SkipHttpErrorCheck -TimeoutSec 30
+  $parents = @()
+  if ($refResp.StatusCode -eq 200) {
+    $parentRef = $refResp.Content | ConvertFrom-Json
+    $parents = @($parentRef.object.sha)
+  } elseif ($refResp.StatusCode -ne 404) {
+    throw "读取远程 main 失败：HTTP $($refResp.StatusCode)"
+  }
+  $message = (& git -C $Root log -1 --pretty=%s).Trim()
+  if (!$message) { $message = "release: $Tag" }
+  $commitBody = @{ message = $message; tree = $tree.sha; parents = $parents } | ConvertTo-Json -Depth 5 -Compress
+  $commit = Invoke-RestMethod -Uri "$apiBase/git/commits" -Method Post -Headers $gh -ContentType 'application/json; charset=utf-8' -Body $commitBody -TimeoutSec 60
+  if ($refResp.StatusCode -eq 200) {
+    $updateBody = @{ sha = $commit.sha; force = $false } | ConvertTo-Json -Compress
+    $null = Invoke-RestMethod -Uri "$apiBase/git/refs/heads/main" -Method Patch -Headers $gh -ContentType 'application/json; charset=utf-8' -Body $updateBody -TimeoutSec 60
+  } else {
+    $createBody = @{ ref = 'refs/heads/main'; sha = $commit.sha } | ConvertTo-Json -Compress
+    $null = Invoke-RestMethod -Uri "$apiBase/git/refs" -Method Post -Headers $gh -ContentType 'application/json; charset=utf-8' -Body $createBody -TimeoutSec 60
+  }
+
+  $tagResp = Invoke-WebRequest -Uri "$apiBase/git/ref/tags/$Tag" -Headers $gh -SkipHttpErrorCheck -TimeoutSec 30
+  if ($tagResp.StatusCode -eq 404) {
+    $tagBody = @{ tag = $Tag; message = "AI 扩图工作台（空白版）$Tag"; object = $commit.sha; type = 'commit' } | ConvertTo-Json -Compress
+    $tagObj = Invoke-RestMethod -Uri "$apiBase/git/tags" -Method Post -Headers $gh -ContentType 'application/json; charset=utf-8' -Body $tagBody -TimeoutSec 60
+    $tagRefBody = @{ ref = "refs/tags/$Tag"; sha = $tagObj.sha } | ConvertTo-Json -Compress
+    $null = Invoke-RestMethod -Uri "$apiBase/git/refs" -Method Post -Headers $gh -ContentType 'application/json; charset=utf-8' -Body $tagRefBody -TimeoutSec 60
+  } elseif ($tagResp.StatusCode -ne 200) {
+    throw "读取远程标签失败：HTTP $($tagResp.StatusCode)"
+  }
+  "GitHub API 同步完成：main -> $($commit.sha.Substring(0, 8))，标签 $Tag"
+}
+
 $pair = "x-access-token:$Token"
 $encodedPair = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes($pair))
 $authHeader = "AUTHORIZATION: Basic $encodedPair"
 & git -C $root -c "http.extraheader=$authHeader" push origin main
-if ($LASTEXITCODE -ne 0) { throw '推送 main 失败' }
-& git -C $root -c "http.extraheader=$authHeader" push origin $tag
-if ($LASTEXITCODE -ne 0) { throw "推送标签 $tag 失败" }
+$synced = $LASTEXITCODE -eq 0
+if ($synced) {
+  & git -C $root -c "http.extraheader=$authHeader" push origin $tag
+  $synced = $LASTEXITCODE -eq 0
+}
+if (!$synced) {
+  Write-Warning 'Git HTTPS 推送失败，改用 GitHub API 同步提交和标签'
+  Sync-GitHubViaApi -Root $root -RepoName $Repo -GithubToken $Token -Tag $tag
+}
 
 $api = "https://api.github.com/repos/$Repo"
 $headers = @{
