@@ -1229,14 +1229,31 @@ async function refreshProviderCaps() {
   }
 }
 
+const confirmDialog = $('confirm-dialog');
+
+function confirmAction(title, message, action, { info = false } = {}) {
+  if (confirmDialog.open) return Promise.resolve(false);
+  $('confirm-title').textContent = title;
+  $('confirm-message').textContent = message;
+  $('confirm-accept').textContent = action;
+  confirmDialog.classList.toggle('info', info);
+  confirmDialog.returnValue = 'cancel';
+  confirmDialog.showModal();
+  return new Promise((resolve) => {
+    confirmDialog.addEventListener('close', () => resolve(confirmDialog.returnValue === 'accept'), { once: true });
+  });
+}
+
 async function detectProvider() {
   if (!editingProviderId) return pfMsg('先保存接入配置，再识别能力', 'err');
   const model = state.modelId || '';
   if (!model) return pfMsg('先回左栏选择或手动填写模型 ID，再点「识别能力」', 'err');
 
   const target = store.providers.find((x) => x.id === editingProviderId);
-  const ok = window.confirm(
-    `接入：${target?.name ?? editingProviderId}\n地址：${target?.baseUrl ?? ''}\n模型：${model}\n\n会真实发送 1–3 次 512×512 小图请求来判定能力，可能消耗少量额度。继续？`,
+  const ok = await confirmAction(
+    '识别模型能力？',
+    `接入：${target?.name ?? editingProviderId}\n地址：${target?.baseUrl ?? ''}\n模型：${model}\n\n将发送 1–3 次 512×512 生图请求，可能消耗少量额度。`,
+    '开始识别', { info: true },
   );
   if (!ok) return;
 
@@ -1266,7 +1283,8 @@ async function detectProvider() {
 
 async function deleteProvider() {
   if (!editingProviderId) return;
-  if (!window.confirm('确定删除这个接入配置？')) return;
+  const name = store.providers.find((provider) => provider.id === editingProviderId)?.name ?? editingProviderId;
+  if (!await confirmAction('删除接入配置？', `将删除「${name}」及其保存在本机的 API 密钥。此操作无法撤销。`, '删除接入')) return;
   try {
     await api(`/api/v1/providers/${editingProviderId}`, { method: 'DELETE' });
     editingProviderId = null;
@@ -1650,8 +1668,13 @@ async function deleteTasks(container, task = null) {
   const mode = canvas ? 'ref' : 'outpaint';
   const label = canvas ? '图生图' : '文生图';
   if (canvas ? refState.busy : state.busy) return toast('请等当前任务完成后再删除', 'info');
-  const action = task ? '删除这条任务' : `清空${label}的全部任务`;
-  if (!window.confirm(`${action}？对应提示词和历史图片将一并删除，无法恢复。`)) return;
+  const count = container.querySelectorAll('.delete-task').length;
+  if (!task && !count) return toast('当前任务流已为空', 'info');
+  const title = task ? `删除这条${label}任务？` : `清空${label}任务流？`;
+  const message = task
+    ? '这条任务的提示词和所有结果图片将被永久删除。'
+    : `将永久删除${label}的全部任务、提示词和结果图片。${canvas ? '文生图' : '图生图'}任务不受影响。`;
+  if (!await confirmAction(title, message, task ? '删除任务' : '确认清空')) return;
   try {
     const suffix = task ? `/${encodeURIComponent(task.id)}` : '';
     await api(`/api/v1/history${suffix}?mode=${mode}`, { method: 'DELETE' });
@@ -3040,6 +3063,7 @@ function bindEvents() {
   dom.canvas.addEventListener('drop', (e) => handleFile(e.dataTransfer?.files?.[0]));
 
   document.addEventListener('paste', (e) => {
+    if (confirmDialog.open) return;
     const item = Array.from(e.clipboardData?.items ?? []).find((i) => i.type.startsWith('image/'));
     if (!item) return;
     const file = item.getAsFile();
@@ -3135,6 +3159,7 @@ function bindEvents() {
     if (e.target === dom.docModal) dom.docModal.hidden = true;
   });
   document.addEventListener('keydown', (e) => {
+    if (confirmDialog.open) return;
     if (e.key === 'Escape') {
       dom.docModal.hidden = true;
       dom.providerModal.hidden = true;
