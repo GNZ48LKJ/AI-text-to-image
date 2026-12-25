@@ -417,6 +417,7 @@ function resetPlace() {
     return;
   }
   state.place = defaultPlace({ canvas, srcW: state.image.width, srcH: state.image.height });
+  syncEditorSize();
   recomputePlan();
 }
 
@@ -456,7 +457,7 @@ function updateEditorTip() {
 }
 
 /* ============================== 画布编辑器 ============================== */
-const editor = { k: 1, disp: 1, drag: null, start: null, place0: null };
+const editor = { drag: null, start: null, place0: null };
 
 function syncEditorSize() {
   const { width, height } = refSize();
@@ -470,11 +471,10 @@ function syncEditorSize() {
 
   dom.editor.style.width = `${dw}px`;
   dom.editor.style.height = `${dh}px`;
-  dom.editor.width = Math.round(dw * dpr);
-  dom.editor.height = Math.round(dh * dpr);
-
-  editor.disp = dw / width; // 画布像素 → CSS 像素
-  editor.k = dom.editor.width / width; // 画布像素 → 设备像素
+  const pixelWidth = Math.round(dw * dpr);
+  const pixelHeight = Math.round(dh * dpr);
+  if (dom.editor.width !== pixelWidth) dom.editor.width = pixelWidth;
+  if (dom.editor.height !== pixelHeight) dom.editor.height = pixelHeight;
 }
 
 function drawEditor() {
@@ -498,15 +498,13 @@ function drawEditor() {
 
   if (!state.srcImg || !state.place) return;
   const p = state.place;
-  const k = editor.k;
-
-  ctx.drawImage(state.srcImg, p.x * k, p.y * k, p.width * k, p.height * k);
-
-  // 边框 + 手柄
-  const x = p.x * k;
-  const y = p.y * k;
-  const w = p.width * k;
-  const h = p.height * k;
+  const scaleX = c.width / width;
+  const scaleY = c.height / height;
+  const x = p.x * scaleX;
+  const y = p.y * scaleY;
+  const w = p.width * scaleX;
+  const h = p.height * scaleY;
+  ctx.drawImage(state.srcImg, x, y, w, h);
   const dpr = c.width / parseFloat(dom.editor.style.width || c.width);
 
   ctx.save();
@@ -525,9 +523,6 @@ function drawEditor() {
   ctx.fill();
   ctx.stroke();
   ctx.restore();
-
-  void width;
-  void height;
 }
 
 function pointerToCanvas(e) {
