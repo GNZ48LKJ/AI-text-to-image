@@ -569,8 +569,13 @@ textarea:disabled { background: var(--surface-2); color: var(--faint); cursor: n
 .card-top { display: flex; align-items: center; gap: 8px; padding: 9px 11px; border-bottom: 1px solid var(--line); }
 .card-top .badge { font-size: 10px; font-weight: 700; letter-spacing: .4px; padding: 1px 6px; border-radius: 4px; background: var(--primary-weak); color: var(--primary); }
 .card-top .title { font-size: 12px; font-weight: 600; }
-.card-top .delete-task { margin-left: auto; color: var(--muted); }
-.card-top .delete-task:hover { color: #bd2727; border-color: #f7d2ce; background: #fff5f5; }
+.card-top .delete-task { margin-left: auto; }
+.card-top .delete-task, .stream-head .ghost, #ref-clear { color: var(--muted); }
+.card-top .delete-task:hover, .stream-head .ghost:hover, #ref-clear:hover {
+  color: var(--danger);
+  border-color: #f7d2ce;
+  background: var(--danger-weak);
+}
 .card-top .time { margin-left: auto; font-size: 10.5px; color: var(--faint); font-variant-numeric: tabular-nums; }
 .card-body { padding: 11px; }
 .card-body img { display: block; width: 100%; border-radius: 8px; background: #fbfbfd; }

@@ -1673,7 +1673,7 @@ async function deleteTasks(container, task = null) {
   const title = task ? `删除这条${label}任务？` : `清空${label}任务流？`;
   const message = task
     ? '这条任务的提示词和所有结果图片将被永久删除。'
-    : `将永久删除${label}的全部任务、提示词和结果图片。${canvas ? '文生图' : '图生图'}任务不受影响。`;
+    : `将永久删除全部 ${count} 条${label}任务及其提示词和结果图片。\n${canvas ? '文生图' : '图生图'}任务不受影响。`;
   if (!await confirmAction(title, message, task ? '删除任务' : '确认清空')) return;
   try {
     const suffix = task ? `/${encodeURIComponent(task.id)}` : '';
@@ -2915,7 +2915,11 @@ function bindEvents() {
     }),
   );
   dom.refGrid.addEventListener('drop', (e) => handleRefFiles(e.dataTransfer?.files));
-  dom.refClear.addEventListener('click', () => {
+  dom.refClear.addEventListener('click', async () => {
+    const count = refState.images.length;
+    if (!count) return;
+    if (refState.busy) return toast('请等当前任务完成后再清空参考图', 'info');
+    if (!await confirmAction('清空参考图？', `将移除全部 ${count} 张参考图并重置画布。\n原始文件和任务记录不受影响。`, '确认清空')) return;
     refState.images = [];
     renderRefGrid();
     clearCanvasState();
