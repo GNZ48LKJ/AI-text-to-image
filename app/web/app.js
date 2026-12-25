@@ -1645,11 +1645,44 @@ function scrollStream(container = dom.messages) {
   container.scrollTop = container.scrollHeight;
 }
 
-/** 两个任务流共用一份历史：清空后两边都回到空态，图生图中间结果也复位 */
-function resetStreamsAfterClear() {
-  dom.messages.innerHTML = EMPTY_STREAM_OUTPAINT;
-  dom.refMessages.innerHTML = EMPTY_STREAM_REF;
-  refShowEmpty();
+async function deleteTasks(container, task = null) {
+  const canvas = container === dom.refMessages;
+  const mode = canvas ? 'ref' : 'outpaint';
+  const label = canvas ? '图生图' : '文生图';
+  if (canvas ? refState.busy : state.busy) return toast('请等当前任务完成后再删除', 'info');
+  const action = task ? '删除这条任务' : `清空${label}的全部任务`;
+  if (!window.confirm(`${action}？对应提示词和历史图片将一并删除，无法恢复。`)) return;
+  try {
+    const suffix = task ? `/${encodeURIComponent(task.id)}` : '';
+    await api(`/api/v1/history${suffix}?mode=${mode}`, { method: 'DELETE' });
+    if (task) {
+      task.user.remove();
+      task.card.remove();
+    }
+    if (!task || !container.childElementCount) {
+      container.innerHTML = canvas ? EMPTY_STREAM_REF : EMPTY_STREAM_OUTPAINT;
+    }
+    if (canvas && (!task || state.result?.taskId === task.id)) {
+      state.result = null;
+      state.resultImg = null;
+      state.view = 'input';
+      renderStage();
+    }
+    if (!canvas && (!task || refState.shownHistoryId === task.id)) refShowEmpty();
+    toast(task ? '任务已删除' : `${label}任务已清空`);
+  } catch (err) {
+    toast(`删除失败：${err.message}`, 'error');
+  }
+}
+
+function attachTaskDelete(container, user, card, id) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'ghost small delete-task';
+  button.textContent = '删除';
+  button.title = '删除这条任务及其全部结果';
+  button.addEventListener('click', () => deleteTasks(container, { user, card, id }));
+  card.querySelector('.card-top').appendChild(button);
 }
 
 function formatStamp(at) {
@@ -1685,9 +1718,10 @@ function pushUserMessage(text, meta, at, container = dom.messages) {
   // 气泡太长时别把整条提示词写进 DOM 属性；文本从闭包拿
   container.appendChild(wrap);
   scrollStream(container);
+  return wrap;
 }
 
-function pushLoadingCard(container = dom.messages) {
+function pushLoadingCard(user, taskId, container = dom.messages) {
   clearEmptyLog(container);
   const wrap = document.createElement('div');
   wrap.className = 'msg assistant';
@@ -1725,10 +1759,13 @@ function pushLoadingCard(container = dom.messages) {
     remove() {
       clearInterval(timer);
       wrap.remove();
+      user.remove();
+      if (!container.childElementCount) container.innerHTML = container === dom.refMessages ? EMPTY_STREAM_REF : EMPTY_STREAM_OUTPAINT;
     },
     replaceWith(node) {
       clearInterval(timer);
       wrap.replaceWith(node);
+      attachTaskDelete(container, user, node, taskId);
       scrollStream(container);
     },
   };
@@ -1839,14 +1876,7 @@ function renderResultCard(data, composed, opts = {}) {
   return wrap;
 }
 
-/* ===== 任务流历史（落盘，重开程序还在；文生图 / 图生图两个任务流共用同一份数据）===== */
-
-/**
- * 把历史记录渲染进某个任务流容器（按时间正序）。
- * @param {HTMLElement} container  dom.messages（文生图）或 dom.refMessages（图生图）
- * @param {'outpaint'|'ref'} mode  决定点击结果卡片时在哪个视图打开
- */
-async function loadStream(container, mode) {
+async function loadHistory() {
   let items = [];
   try {
     const res = await api('/api/v1/history');
@@ -1856,35 +1886,33 @@ async function loadStream(container, mode) {
     return;
   }
 
-  container.innerHTML = mode === 'ref' ? EMPTY_STREAM_REF : EMPTY_STREAM_OUTPAINT;
-  if (!items.length) return;
-
-  // 服务端最新在前，界面按时间正序追加
-  for (const item of [...items].reverse()) renderHistoryItem(item, { container, mode });
-  scrollStream(container);
+  const tasks = new Map();
+  for (const item of items.reverse()) {
+    const key = `${item.mode}/${item.taskId}`;
+    if (!tasks.has(key)) tasks.set(key, []);
+    tasks.get(key).push(item);
+  }
+  for (const group of tasks.values()) renderHistoryItem(group);
 }
 
-async function loadHistory() {
-  return loadStream(dom.messages, 'outpaint');
-}
-
-async function loadRefStream() {
-  return loadStream(dom.refMessages, 'ref');
-}
-
-function renderHistoryItem(item, opts = {}) {
-  const container = opts.container ?? dom.messages;
-  const mode = opts.mode ?? 'outpaint';
-  const imgUrl = `/api/v1/history/${item.id}/image`;
+function renderHistoryItem(group) {
+  group.sort((left, right) => left.position - right.position);
+  const item = group[0];
+  const mode = item.mode;
+  const container = mode === 'ref' ? dom.refMessages : dom.messages;
+  const images = group.map((entry) => ({
+    src: `/api/v1/history/${entry.id}/image`,
+    decision: entry.placement ?? { kind: 'full' },
+  }));
   const thumbUrl = item.thumb ? `/api/v1/history/${item.id}/thumb` : null;
 
-  pushUserMessage(
+  const user = pushUserMessage(
     item.prompt,
     {
       providerName: item.providerName,
       model: item.model,
       size: item.canvas ?? { width: 0, height: 0 },
-      count: 1,
+      count: group.length,
       hasImage: Boolean(thumbUrl),
       imageLabel: mode === 'ref' ? '含参考图' : undefined,
       thumb: thumbUrl,
@@ -1907,14 +1935,19 @@ function renderHistoryItem(item, opts = {}) {
     compose: { required: Boolean(item.usedMask) },
   };
   const isRefMode = mode === 'ref';
-  const card = renderResultCard(data, [{ src: imgUrl, decision: item.placement ?? { kind: 'full' } }], {
+  const card = renderResultCard(data, images, {
     silent: true,
     viewLabel: isRefMode ? '在画布查看' : '在中间查看',
     hideMaskNote: true,
-    onOpen: isRefMode ? () => showCanvasHistory(item) : () => refShowHistory(item),
+    onOpen: (src) => {
+      const selected = group[images.findIndex((image) => image.src === src)];
+      if (isRefMode) showCanvasHistory(selected);
+      else refShowHistory(selected);
+    },
   });
+  attachTaskDelete(container, user, card, item.taskId);
   container.appendChild(card);
-  if (mode === 'ref') scrollStream(container);
+  scrollStream(container);
 }
 
 async function saveHistoryEntry(entry) {
@@ -1928,6 +1961,9 @@ async function saveHistoryEntry(entry) {
     await api('/api/v1/history', {
       method: 'POST',
       body: {
+        mode: entry.mode,
+        taskId: entry.taskId,
+        position: entry.position,
         prompt: entry.prompt,
         promptEnabled: entry.promptEnabled,
         providerName: entry.providerName,
@@ -2041,7 +2077,6 @@ function renderErrorCard(err, retry) {
 /* ============================== 参考图生成模式 ============================== */
 function setMode(mode) {
   const next = mode === 'ref' ? 'ref' : 'outpaint';
-  const prev = state.mode;
   state.mode = next;
   dom.viewOutpaint.hidden = next !== 'outpaint';
   dom.viewRef.hidden = next !== 'ref';
@@ -2058,8 +2093,6 @@ function setMode(mode) {
 
   if (next === 'outpaint') {
     updateRefSizePill();
-    // 另一个模式里生成过的话，回到这边时刷新任务流（正在生成时不动，免得把加载卡片冲掉）
-    if (prev !== 'outpaint' && !state.busy && !refState.busy) loadHistory();
   } else {
     syncRefControls();
     renderRefGrid();
@@ -2068,8 +2101,8 @@ function setMode(mode) {
     // 画布从隐藏状态显示后按容器尺寸重新排版
     renderStage();
     updateSizePill();
-    if (prev !== 'ref' && !state.busy && !refState.busy) loadRefStream();
   }
+  scrollStream(next === 'ref' ? dom.refMessages : dom.messages);
 }
 
 function refSize() {
@@ -2329,7 +2362,7 @@ function refShowHistory(item) {
 
   refState.results = [{ src, width: item.canvas?.width ?? 0, height: item.canvas?.height ?? 0 }];
   refState.active = 0;
-  refState.shownHistoryId = item.id;
+  refState.shownHistoryId = item.taskId;
   dom.refDownload.disabled = false;
 
   const bits = [
@@ -2345,7 +2378,7 @@ function refShowHistory(item) {
 }
 
 /** 在中间结果区大图显示某一张结果（多张结果时点卡片里的图/「在中间查看」用） */
-function refShowSingle(it) {
+function refShowSingle(it, taskId) {
   if (!it) return;
   refStopLoading();
   dom.refEmpty.hidden = true;
@@ -2354,15 +2387,17 @@ function refShowSingle(it) {
   dom.refResultGrid.innerHTML = '';
   dom.refResultImg.src = it.src;
   dom.refViewer.hidden = false;
-  const idx = refState.results.findIndex((r) => r.src === it.src);
-  refState.active = idx >= 0 ? idx : 0;
+  refState.results = [it];
+  refState.active = 0;
+  refState.shownHistoryId = taskId;
   dom.refDownload.disabled = false;
 }
 
 /** 在图生图画布上显示一张结果（切到「结果」页签） */
-function showCanvasResult(src, data = null) {
+function showCanvasResult(src, data, taskId) {
   const s = refSize();
   state.result = {
+    taskId,
     src,
     width: data?.canvas?.width ?? s.width,
     height: data?.canvas?.height ?? s.height,
@@ -2371,11 +2406,13 @@ function showCanvasResult(src, data = null) {
   state.view = 'result';
   loadImageEl(src)
     .then((im) => {
+      if (state.result?.src !== src) return;
       state.resultImg = im;
       renderStage();
       dom.download.disabled = false;
     })
     .catch(() => {
+      if (state.result?.src !== src) return;
       state.resultImg = null;
       renderStage();
       toast('结果图加载失败：图片地址可能已过期或跨域被拦', 'error');
@@ -2388,7 +2425,7 @@ function showCanvasHistory(item) {
   showCanvasResult(`/api/v1/history/${encodeURIComponent(item.id)}/image`, {
     canvas: item.canvas,
     model: item.model,
-  });
+  }, item.taskId);
 }
 
 /* ---------- 生成 ---------- */
@@ -2468,7 +2505,8 @@ async function refGenerate() {
 
   refSetBusy(true);
   // 右侧任务流：先放用户气泡 + 加载卡片（和文生图一致）
-  pushUserMessage(
+  const taskId = crypto.randomUUID();
+  const user = pushUserMessage(
     promptText,
     {
       providerName: provider?.name,
@@ -2484,7 +2522,7 @@ async function refGenerate() {
     undefined,
     dom.refMessages,
   );
-  const loading = pushLoadingCard(dom.refMessages);
+  const loading = pushLoadingCard(user, taskId, dom.refMessages);
   state.abort = new AbortController();
   try {
     const res = await api('/api/v1/invoke', { method: 'POST', body: payload, signal: state.abort.signal });
@@ -2506,7 +2544,7 @@ async function refGenerate() {
     }
 
     // 画布「结果」页签 + 任务流结果卡片（点卡片图或「在画布查看」→ 画布看这一张）
-    showCanvasResult(items[0].src, data);
+    showCanvasResult(items[0].src, data, taskId);
     saveGoodModel(state.providerId, usedModel);
     loading.replaceWith(
       renderResultCard(
@@ -2516,7 +2554,7 @@ async function refGenerate() {
           silent: true,
           viewLabel: '在画布查看',
           hideMaskNote: true,
-          onOpen: (src) => showCanvasResult(src, data),
+          onOpen: (src) => showCanvasResult(src, data, taskId),
         },
       ),
     );
@@ -2524,8 +2562,9 @@ async function refGenerate() {
     // 历史落盘：一次生成多张时各存一条
     const refThumb = refState.images[0]?.dataUrl ?? null;
     await Promise.all(
-      items.map((it) =>
+      items.map((it, position) =>
         saveHistoryEntry({
+          mode: 'ref', taskId, position,
           prompt: promptText,
           promptEnabled: true,
           providerName: provider?.name,
@@ -2610,7 +2649,8 @@ async function generate() {
   };
 
   setBusy(true);
-  pushUserMessage(promptText, {
+  const taskId = crypto.randomUUID();
+  const user = pushUserMessage(promptText, {
     providerName: provider?.name,
     model: usedModel,
     size: target,
@@ -2620,7 +2660,7 @@ async function generate() {
     plan: null,
   });
 
-  const loading = pushLoadingCard();
+  const loading = pushLoadingCard(user, taskId);
   refShowLoading();
   state.abort = new AbortController();
 
@@ -2640,6 +2680,7 @@ async function generate() {
 
     // 中间结果区 + 任务流结果卡片（点卡片图或「在中间查看」→ 中间大图看这一张）
     refShowResults(items, data);
+    refState.shownHistoryId = taskId;
     // 这个模型跑通了 → 下次进页面优先选它（图像模型里常有没开通的）
     saveGoodModel(state.providerId, usedModel);
     loading.replaceWith(
@@ -2651,7 +2692,7 @@ async function generate() {
           viewLabel: '在中间查看',
           hideMaskNote: true,
           onOpen: (src) => {
-            refShowSingle(items.find((it) => it.src === src) ?? items[0]);
+            refShowSingle(items.find((it) => it.src === src) ?? items[0], taskId);
           },
         },
       ),
@@ -2659,8 +2700,9 @@ async function generate() {
 
     // 历史落盘：一次生成多张时各存一条
     await Promise.all(
-      items.map((it) =>
+      items.map((it, position) =>
         saveHistoryEntry({
+          mode: 'outpaint', taskId, position,
           prompt: promptText,
           promptEnabled: true,
           providerName: provider?.name,
@@ -2891,17 +2933,7 @@ function bindEvents() {
     const it = refState.results[refState.active] ?? refState.results[0];
     if (it) downloadImage(it.src, { width: it.width, height: it.height });
   });
-  dom.refHistoryClear.addEventListener('click', async () => {
-    if (!window.confirm('清空任务流？历史里的图片也会一起删掉，不能恢复。')) return;
-    try {
-      await api('/api/v1/history', { method: 'DELETE' });
-    } catch (err) {
-      toast(`清空失败：${err.message}`, 'error');
-      return;
-    }
-    resetStreamsAfterClear();
-    toast('任务流已清空');
-  });
+  dom.refHistoryClear.addEventListener('click', () => deleteTasks(dom.refMessages));
 
   dom.ratio.addEventListener('change', () => {
     state.ratio = dom.ratio.value;
@@ -3035,16 +3067,7 @@ function bindEvents() {
     adoptCanvasImageFromRef(0);
   });
 
-  dom.clearLog.addEventListener('click', async () => {
-    if (!window.confirm('清空任务流？历史里的图片也会一起删掉，不能恢复。')) return;
-    try {
-      await api('/api/v1/history', { method: 'DELETE' });
-    } catch (err) {
-      toast(`清空失败：${err.message}`, 'error');
-      return;
-    }
-    resetStreamsAfterClear();
-  });
+  dom.clearLog.addEventListener('click', () => deleteTasks(dom.messages));
 
   dom.bannerClose.addEventListener('click', () => setBanner(null));
 

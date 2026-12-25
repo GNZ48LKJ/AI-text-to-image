@@ -39,6 +39,10 @@ export function createHistoryStore({ dataDir, max = 60, log }) {
       const raw = Array.isArray(parsed?.items) ? parsed.items : [];
       // 索引在但文件被手动删了，就把这条丢掉
       items = raw.filter((x) => x && x.id && fs.existsSync(pathOf(x.id)));
+      for (const item of items) {
+        item.mode ??= item.thumb || item.usedMask || item.endpoint?.includes('/edits') ? 'ref' : 'outpaint';
+        item.taskId ??= item.id;
+      }
     } catch (err) {
       log?.warn('history.load_failed', { message: err?.message });
       items = [];
@@ -55,11 +59,13 @@ export function createHistoryStore({ dataDir, max = 60, log }) {
     }
   };
 
-  const trim = () => {
-    while (items.length > max) {
-      const old = items.pop();
-      if (old) dropFiles(old.id);
-    }
+  const discard = (matches) => {
+    const removed = items.filter(matches);
+    if (!removed.length) return false;
+    items = items.filter((item) => !matches(item));
+    persist();
+    for (const item of removed) dropFiles(item.id);
+    return true;
   };
 
   ensureDir();
@@ -72,6 +78,7 @@ export function createHistoryStore({ dataDir, max = 60, log }) {
     },
 
     async add(entry) {
+      if (!['ref', 'outpaint'].includes(entry.mode)) throw new Error('缺少有效的任务模式');
       const img = entry?.image;
       const b64 = typeof img?.b64 === 'string' ? img.b64.replace(/^data:[^,]*,/, '') : '';
       const url = typeof img?.url === 'string' ? img.url.trim() : '';
@@ -109,6 +116,9 @@ export function createHistoryStore({ dataDir, max = 60, log }) {
 
       const item = {
         id,
+        mode: entry.mode,
+        taskId: /^[a-f0-9-]{36}$/i.test(entry.taskId) ? entry.taskId : id,
+        position: Number(entry.position) || 0,
         at: entry.at || new Date().toISOString(),
         prompt: String(entry.prompt ?? '').slice(0, 2000),
         promptEnabled: entry.promptEnabled !== false,
@@ -126,24 +136,23 @@ export function createHistoryStore({ dataDir, max = 60, log }) {
       };
 
       items.unshift(item);
-      trim();
-      persist();
+      const tasks = new Set(items.filter((other) => other.mode === item.mode).map((other) => other.taskId));
+      if (tasks.size > max) {
+        const oldest = [...tasks].pop();
+        discard((other) => other.mode === item.mode && other.taskId === oldest);
+      } else {
+        persist();
+      }
       return item;
     },
 
-    remove(id) {
-      const i = items.findIndex((x) => x.id === id);
-      if (i === -1) return false;
-      items.splice(i, 1);
-      dropFiles(id);
-      persist();
-      return true;
+    remove(id, mode) {
+      const target = items.find((item) => (!mode || mode === item.mode) && (item.id === id || item.taskId === id));
+      return !!target && discard((item) => item.mode === target.mode && item.taskId === target.taskId);
     },
 
-    clear() {
-      for (const it of items) dropFiles(it.id);
-      items = [];
-      persist();
+    clear(mode) {
+      discard((item) => item.mode === mode);
     },
 
     /** 取图片文件：{ file, mime } 或 null */

@@ -23,12 +23,14 @@ export async function handleAddHistory(ctx) {
 }
 
 export function handleClearHistory(ctx) {
-  ctx.services.history.clear();
+  const mode = ctx.url.searchParams.get('mode');
+  if (!['outpaint', 'ref'].includes(mode)) throw new AppError('VALIDATION_ERROR', 400, '请选择要清空的任务模式');
+  ctx.services.history.clear(mode);
   return { data: { cleared: true } };
 }
 
 export function handleDeleteHistory(ctx) {
-  const deleted = ctx.services.history.remove(ctx.params.id);
+  const deleted = ctx.services.history.remove(ctx.params.id, ctx.url.searchParams.get('mode'));
   return { data: { deleted } };
 }
 

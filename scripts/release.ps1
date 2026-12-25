@@ -162,7 +162,7 @@ foreach ($old in @($release.assets)) {
 }
 $uploadUrl = "https://uploads.github.com/repos/$Repo/releases/$($release.id)/assets"
 $encodedName = [uri]::EscapeDataString($assetName)
-$uploaded = Invoke-RestMethod -Uri "$uploadUrl?name=$encodedName" -Method Post -Headers $headers -ContentType 'application/octet-stream' -InFile $asset.FullName -TimeoutSec 900
+$uploaded = Invoke-RestMethod -Uri "${uploadUrl}?name=$encodedName" -Method Post -Headers $headers -ContentType 'application/octet-stream' -InFile $asset.FullName -TimeoutSec 900
 "Release: $($release.html_url)"
 "Asset: $($uploaded.name) ($([Math]::Round($uploaded.size / 1MB, 2)) MiB)"
 "Download: $($uploaded.browser_download_url)"

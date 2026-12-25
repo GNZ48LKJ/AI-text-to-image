@@ -1,6 +1,6 @@
 {
   "name": "ai-outpaint-console-clean",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "description": "AI 扩图工作台（空白版）— 文生图 / 图生图桌面客户端，接入用户自己的 OpenAI 兼容网关",
   "author": "PURE TEA",
